@@ -2,6 +2,7 @@
 
     show(response, seconds, tokenizer)  print a chat completion: thinking, answer, tokens, speed
     check_ollama(model)                 say whether Ollama is running and has the model
+    add_timeout(module, seconds)        give every requests.get() in a module (Ed's scraper.py) a time limit
 
 The notebooks import them after sys.path.append(".."), the same way as llm_config.
 """
@@ -99,3 +100,28 @@ def check_ollama(model: str) -> bool:
     else:
         print(f"{model} missing: run  ollama pull {model}")
     return found
+
+
+class _RequestsWithTimeout:
+    """Stands in for the requests module inside one other module: every get() has a time limit."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+
+    def get(self, url, **kwargs):
+        kwargs.setdefault("timeout", self.seconds)   # a timeout the caller gave wins
+        return requests.get(url, **kwargs)
+
+    def __getattr__(self, name):                     # requests.exceptions and the rest still work
+        return getattr(requests, name)
+
+
+def add_timeout(module, seconds: float = 10) -> None:
+    """Give every requests.get() in `module` a time limit, without editing its file.
+
+    Ed's scraper.py calls requests.get(url) with no timeout, so a site that never answers
+    hangs the cell forever. This swaps the name `requests` inside that module only:
+    the rest of the program keeps the real requests.get. A stalled download now raises
+    requests.exceptions.Timeout after `seconds`.
+    """
+    module.requests = _RequestsWithTimeout(seconds)

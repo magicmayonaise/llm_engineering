@@ -138,3 +138,63 @@ def test_check_ollama_cloud_mode_needs_no_server(cloud_mode, capsys):
 @pytest.mark.parametrize("name", ["show", "check_ollama", "split_thinking"])
 def test_public_names(name):
     assert callable(getattr(nh, name))
+
+
+# add_timeout(): a time limit for Ed's scraper.py downloads, without editing scraper.py
+
+import importlib.util
+import socket
+import time
+import types
+from pathlib import Path
+
+import requests
+
+
+@pytest.fixture
+def scraper():
+    """A fresh copy of week1/scraper.py, so a patch in one test never leaks into another."""
+    path = Path(__file__).resolve().parent.parent / "week1" / "scraper.py"
+    spec = importlib.util.spec_from_file_location("week1_scraper_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def silent_server():
+    """A URL that accepts the connection but never answers: a stalled website."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(8)                     # never accept(): the request waits forever
+    yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+    sock.close()
+
+
+def test_add_timeout_stops_a_scraper_download_that_never_answers(scraper, silent_server):
+    nh.add_timeout(scraper, seconds=0.5)
+    start = time.perf_counter()
+    with pytest.raises(requests.exceptions.Timeout):
+        scraper.fetch_website_contents(silent_server)
+    assert time.perf_counter() - start < 5
+
+
+def test_add_timeout_keeps_a_timeout_the_caller_gave(silent_server):
+    module = types.SimpleNamespace(requests=requests)
+    nh.add_timeout(module, seconds=60)
+    start = time.perf_counter()
+    with pytest.raises(requests.exceptions.Timeout):
+        module.requests.get(silent_server, timeout=0.3)
+    assert time.perf_counter() - start < 5
+
+
+def test_add_timeout_still_downloads_normally(scraper, fake_ollama):
+    nh.add_timeout(scraper, seconds=5)
+    assert scraper.fetch_website_contents(fake_ollama.url).startswith("No title found")
+
+
+def test_add_timeout_changes_only_that_module(scraper):
+    original_get = requests.get
+    nh.add_timeout(scraper, seconds=5)
+    assert requests.get is original_get                       # other code keeps the real requests.get
+    assert scraper.requests.exceptions is requests.exceptions  # requests.exceptions etc. still work
